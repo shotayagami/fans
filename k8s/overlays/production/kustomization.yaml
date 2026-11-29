@@ -9,6 +9,6 @@ resources:
 
 # CI rewrites this to the digest it just pushed (.github/workflows/ci.yml).
 images:
-- digest: sha256:79eb0838a9308e4e52e3a59d49df7e5ccc63b404ca79265e1e5fc54f1a48eca6
+- digest: sha256:aa0208cf6d13811bdce51b8dfeab1a274194e245b350dcdb4c29f30aca5c296f
   name: fans
   newName: ghcr.io/shotayagami/fans
