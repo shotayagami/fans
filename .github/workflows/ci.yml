@@ -237,6 +237,10 @@ jobs:
       # request, so the pin goes through a short-lived branch that is squash-merged right
       # away. Changes made with GITHUB_TOKEN do not trigger workflows, so this merge does
       # not loop.
+      # If main moves between `gh pr create` and `gh pr merge`, the merge fails with
+      # "Base branch was modified", this job fails, and the deploy PR and its branch stay
+      # open (deploy/c952c9d, #31, 2026-11-18). A later push pins a newer image, so close
+      # such a PR and delete its branch instead of merging it.
       - name: Pin the new image for Argo CD
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
