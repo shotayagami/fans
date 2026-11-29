@@ -2,6 +2,10 @@ name: CI
 
 on:
   pull_request:
+    # The image job's deploy pin PR is merged and its branch deleted within seconds, so a
+    # run for it starts with no ref and fails with zero jobs. It only moves the image digest.
+    paths-ignore:
+      - k8s/overlays/production/kustomization.yaml
   push:
     branches: [ main ]
 
