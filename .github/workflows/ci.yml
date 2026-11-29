@@ -9,6 +9,15 @@ on:
   push:
     branches: [ main ]
 
+# gitleaks / trivy fs / trivy image / SBOM: the same checks as gitea/ci-workflows security-scan.yaml
+# (homelab-infra docs/app-ci-security-baseline.md), written out here because GitHub cannot call it.
+# Pick versions released 2+ weeks ago and take checksums from the release's checksums.txt.
+env:
+  GITLEAKS_VERSION: "8.30.1"
+  GITLEAKS_SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+  TRIVY_VERSION: "0.76.1"
+  TRIVY_SHA256: "c7cbe3137fb8a48a17574bede3dd6beb16742d1e9772929940fc90082c39d9c0"
+
 jobs:
   scan_ruby:
     runs-on: ubuntu-latest
@@ -45,6 +54,55 @@ jobs:
         run: >
           semgrep scan --metrics=off --error --quiet
           --config p/secrets --config p/github-actions --config p/dockerfile
+
+  gitleaks:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      # A .gitleaks.toml with only [allowlist] disables the default rules and finds nothing.
+      - name: Check .gitleaks.toml keeps rules enabled
+        run: |
+          if ! grep -Eq '^\s*useDefault\s*=\s*true' .gitleaks.toml && ! grep -Eq '^\s*\[\[rules\]\]' .gitleaks.toml; then
+            echo "::error::.gitleaks.toml has neither [extend] useDefault = true nor [[rules]]; gitleaks would find nothing"
+            exit 1
+          fi
+
+      - name: Install gitleaks
+        run: |
+          curl -fsSL --retry 3 --retry-delay 5 -o "$RUNNER_TEMP/gitleaks.tar.gz" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/gitleaks.tar.gz" | sha256sum -c -
+          tar xzf "$RUNNER_TEMP/gitleaks.tar.gz" -C "$RUNNER_TEMP" gitleaks
+
+      # Scans the whole history; one finding fails the job.
+      - name: gitleaks detect
+        run: '"$RUNNER_TEMP/gitleaks" detect --source . --no-banner --redact'
+
+  # Fails on fixed HIGH/CRITICAL only; unfixed ones are left to the cluster's Trivy Operator.
+  # Existing findings go in .trivyignore.yaml with an expired_at and a statement.
+  trivy_fs:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install trivy
+        run: |
+          curl -fsSL --retry 3 --retry-delay 5 -o "$RUNNER_TEMP/trivy.tar.gz" \
+            "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          echo "${TRIVY_SHA256}  $RUNNER_TEMP/trivy.tar.gz" | sha256sum -c -
+          tar xzf "$RUNNER_TEMP/trivy.tar.gz" -C "$RUNNER_TEMP" trivy
+
+      - name: trivy fs
+        run: |
+          ignore=""
+          if [ -f .trivyignore.yaml ]; then ignore="--ignorefile .trivyignore.yaml"; fi
+          # shellcheck disable=SC2086
+          "$RUNNER_TEMP/trivy" fs --no-progress --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 $ignore .
 
   scan_js:
     runs-on: ubuntu-latest
@@ -122,7 +180,7 @@ jobs:
 
   image:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [ scan_ruby, scan_js, lint, test ]
+    needs: [ scan_ruby, scan_js, lint, test, gitleaks, trivy_fs ]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -146,6 +204,34 @@ jobs:
         with:
           push: true
           tags: ghcr.io/${{ github.repository }}:${{ github.sha }}
+
+      - name: Install trivy
+        run: |
+          curl -fsSL --retry 3 --retry-delay 5 -o "$RUNNER_TEMP/trivy.tar.gz" \
+            "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          echo "${TRIVY_SHA256}  $RUNNER_TEMP/trivy.tar.gz" | sha256sum -c -
+          tar xzf "$RUNNER_TEMP/trivy.tar.gz" -C "$RUNNER_TEMP" trivy
+
+      # Runs before the pin, so an image with a fixed HIGH/CRITICAL finding is never deployed.
+      - name: trivy image
+        env:
+          IMAGE: ghcr.io/${{ github.repository }}@${{ steps.build.outputs.digest }}
+        run: |
+          ignore=""
+          if [ -f .trivyignore.yaml ]; then ignore="--ignorefile .trivyignore.yaml"; fi
+          # shellcheck disable=SC2086
+          "$RUNNER_TEMP/trivy" image --no-progress --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 $ignore "$IMAGE"
+
+      - name: SBOM (CycloneDX)
+        env:
+          IMAGE: ghcr.io/${{ github.repository }}@${{ steps.build.outputs.digest }}
+        run: '"$RUNNER_TEMP/trivy" image --no-progress --format cyclonedx --output "$RUNNER_TEMP/sbom.cdx.json" "$IMAGE"'
+
+      - name: Upload SBOM
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom-cyclonedx
+          path: ${{ runner.temp }}/sbom.cdx.json
 
       # Argo CD deploys whatever k8s/overlays/production points at. main requires a pull
       # request, so the pin goes through a short-lived branch that is squash-merged right
