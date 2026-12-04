@@ -237,10 +237,17 @@ jobs:
       # request, so the pin goes through a short-lived branch that is squash-merged right
       # away. Changes made with GITHUB_TOKEN do not trigger workflows, so this merge does
       # not loop.
-      # If main moves between `gh pr create` and `gh pr merge`, the merge fails with
-      # "Base branch was modified", this job fails, and the deploy PR and its branch stay
-      # open (deploy/c952c9d, #31, 2026-11-18). A later push pins a newer image, so close
-      # such a PR and delete its branch instead of merging it.
+      # When two pushes to main run this job close together, the second pin can fail. The
+      # job then fails, and its deploy PR and branch stay open. Two messages have been seen:
+      # "Base branch was modified" when main moved between `gh pr create` and `gh pr merge`
+      # (deploy/c952c9d, #31, 2026-11-18), and "the merge commit cannot be cleanly created"
+      # when the other run's deploy PR had already changed the same pin line (deploy/7f70409,
+      # #76, lost to #75, 2026-12-04).
+      # The PR left open can pin the newest commit on main, not an older one: #76 pinned the
+      # later push. Compare its commit with the newest non-deploy commit on main. If it pins
+      # an older commit, close it and delete its branch. If it pins the newest commit, merge
+      # main into it and merge it, or production keeps the older image. #76 was closed
+      # because 7f70409 only changed .claude/, which .dockerignore keeps out of the image.
       - name: Pin the new image for Argo CD
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
