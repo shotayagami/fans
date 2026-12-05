@@ -7,6 +7,7 @@ metadata:
     argocd.argoproj.io/sync-wave: "2"
 spec:
   replicas: 1
+  revisionHistoryLimit: 3 # 旧 ReplicaSet の保持数。既定の 10 から減らす (homelab-infra#1302)
   selector:
     matchLabels:
       app.kubernetes.io/name: fans-worker
